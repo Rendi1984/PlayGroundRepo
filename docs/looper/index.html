@@ -34,6 +34,8 @@ h1{font-size:clamp(32px,6vw,48px);line-height:1.05;font-weight:800;margin:0 0 8p
 button,summary{font:inherit;touch-action:manipulation}
 :focus-visible{outline:4px solid var(--ink);outline-offset:4px}
 input[type=range]{flex:1;width:100%;height:44px;accent-color:var(--ink);margin:0}
+.tools{flex-wrap:wrap}.tools input{flex:1 0 100%}.mult{flex:1;height:44px;border:0;border-radius:22px;background:var(--line);color:inherit;font-weight:800;font-size:15px;cursor:pointer;padding:0 6px}
+.speed{display:flex;align-items:center;flex-wrap:wrap;gap:4px 16px;margin-bottom:12px}.speed label{font-weight:800}.speed input{flex:1 1 180px}.speed button{min-height:44px;padding:0 18px;border:0;border-radius:22px;background:var(--line);color:inherit;cursor:pointer}
 .del{flex:none;width:44px;height:44px;border:0;border-radius:50%;background:var(--line);color:inherit;cursor:pointer;display:grid;place-items:center}
 .bar{display:flex;flex-wrap:wrap;gap:12px;margin:28px 0 16px}
 .bar button{min-height:60px;padding:0 28px;border-radius:30px;border:3px solid var(--stage);background:none;color:var(--ink);font-weight:800;font-size:18px;cursor:pointer}
@@ -57,6 +59,7 @@ details p{margin:0;max-width:60ch}details label{display:block;max-width:420px}
 <button id="undo" hidden>החזירי מה שנמחק</button>
 <button id="clear" disabled>להתחיל מחדש</button>
 </div>
+<div class="speed"><label for="speed">מהירות השיר: <output id="speedOut"></output></label><input dir="ltr" type="range" id="speed" min="50" max="150" step="5" value="100"><button id="normal">רגילה</button></div>
 <label class="check"><input type="checkbox" id="phones">אני עם אוזניות (נשמע הרבה יותר טוב)</label>
 <details><summary>הקולות לא מסונכרנים?</summary>
 <p>אם הקולות שנוספו נשמעים באיחור, הזיזי ימינה כדי להוסיף הקדמה. השינוי נשמע מיד.</p>
@@ -73,7 +76,10 @@ const store=(k,v)=>{try{localStorage.setItem('looper-'+k,JSON.stringify(v))}catc
 
 // A track is {raw, sr, first, auto, vol, muted}. raw starts at the loop start on
 // the audio clock and runs past its end, so the sync correction can be changed later.
-let tracks=Array(N).fill(null), L=0;      // L: loop length in seconds
+let tracks=Array(N).fill(null), L=0, speed=1;
+// L: loop length in seconds at normal speed. A track remembers the song speed it was
+// recorded at (base) and its own multiple (mult), so everything stays on one grid.
+const period=()=>L/speed, rate=t=>speed/(t.base||1)*(t.mult||1);
 let ctx, master, bus, marker, stream, micNode, micTimer;
 let playing=false, epoch=0, rec=null, busy=false, trash=null;
 let voices=Array(N).fill(null), tune=load('tune',0);
@@ -81,7 +87,7 @@ let voices=Array(N).fill(null), tune=load('tune',0);
 /* ---------- saving on this device ---------- */
 const db=new Promise((ok,no)=>{try{const r=indexedDB.open('looper',1);r.onupgradeneeded=()=>r.result.createObjectStore('s');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)}catch(e){no(e)}});
 db.catch(()=>{});
-async function save(){try{(await db).transaction('s','readwrite').objectStore('s').put({tracks,L},'song')}catch{}}
+async function save(){try{(await db).transaction('s','readwrite').objectStore('s').put({tracks,L,speed},'song')}catch{}}
 
 /* ---------- audio ---------- */
 const CAPTURE=`registerProcessor('cap',class extends AudioWorkletProcessor{
@@ -142,7 +148,7 @@ function click(t,f){
   o.connect(g).connect(ctx.destination);o.start(t);o.stop(t+.13);
 }
 function buffer(t){
-  const n=Math.round(L*t.sr),b=ctx.createBuffer(1,n,t.sr),d=b.getChannelData(0);
+  const n=Math.round(L/(t.base||1)*t.sr),b=ctx.createBuffer(1,n,t.sr),d=b.getChannelData(0);
   const s=t.first?0:Math.round(Math.min(TAIL,Math.max(0,t.auto+tune/1000))*t.sr);
   d.set(t.raw.subarray(s,s+n));
   let peak=0;for(const v of d)peak=Math.max(peak,Math.abs(v));
@@ -153,10 +159,10 @@ function buffer(t){
 function voice(i,when){
   silence(i);
   const t=tracks[i],src=ctx.createBufferSource(),g=ctx.createGain(),an=ctx.createAnalyser();
-  an.fftSize=512;src.buffer=buffer(t);src.loop=true;
+  an.fftSize=512;src.buffer=buffer(t);src.loop=true;src.playbackRate.value=rate(t);
   g.gain.setValueAtTime(0,when);g.gain.linearRampToValueAtTime(t.muted?0:t.vol,when+.01);
   src.connect(g).connect(an).connect(master);
-  src.start(when,(((when-epoch)%L)+L)%L);
+  const d=src.buffer.duration;src.start(when,((((when-epoch)*rate(t))%d)+d)%d);
   voices[i]={src,g,an,data:new Float32Array(512)};
 }
 function silence(i){
@@ -164,6 +170,14 @@ function silence(i){
   v.g.gain.cancelScheduledValues(0);v.g.gain.setTargetAtTime(0,ctx.currentTime,.008);v.src.stop(ctx.currentTime+.06);
 }
 function level(i){const v=voices[i],t=tracks[i];if(v)v.g.gain.setTargetAtTime(t.muted?0:t.vol,ctx.currentTime,.015)}
+function setSpeed(v){
+  if(playing){
+    // playbackRate changes on 128-frame blocks; move the grid on the same block.
+    const q=128/ctx.sampleRate,at=Math.max(epoch,Math.ceil((ctx.currentTime+.02)/q)*q);
+    epoch=at-(at-epoch)*speed/v;speed=v;
+    voices.forEach((x,i)=>x&&x.src.playbackRate.setValueAtTime(rate(tracks[i]),at-1e-6));
+  }else speed=v;
+}
 function playAt(when){epoch=when;playing=true;tracks.forEach((t,i)=>t&&voice(i,when))}
 function stopAll(){if(rec&&!rec.joined)cancel();playing=false;for(let i=0;i<N;i++)silence(i)}
 
@@ -175,13 +189,13 @@ async function record(i){
   catch(e){closeMic();say(e.name==='NotFoundError'?'לא נמצא מיקרופון במכשיר הזה.':e.name==='NotAllowedError'?'אין גישה למיקרופון. אם אישרת עכשיו, הקישי שוב. באפליקציה של Claude זה לא עובד: צריך לפתוח את הקישור ב-Safari.':'המיקרופון לא נפתח. סגרי אפליקציות אחרות שמשתמשות בו ונסי שוב.');return}
   finally{busy=false}
   const now=ctx.currentTime,first=!L;let T;
-  if(playing)T=epoch+Math.ceil((now+1-epoch)/L)*L;
+  if(playing)T=epoch+Math.ceil((now+1-epoch)/period())*period();
   else{T=now+.1+3*BEAT;for(let k=0;k<3;k++)click(now+.1+k*BEAT,k?660:880);if(!first)playAt(T)}
   const s=stream.getAudioTracks()[0].getSettings();
   const auto=(ctx.outputLatency||ctx.baseLatency||.01)+(s.latency||.01);
-  rec={i,T,first,auto,parts:[],n:0,lvl:0,need:first?0:Math.round(L*ctx.sampleRate)};
+  rec={i,T,first,auto,parts:[],n:0,lvl:0,base:speed,need:first?0:Math.round(period()*ctx.sampleRate)};
   const o=marker.offset;o.cancelScheduledValues(0);o.setValueAtTime(0,now);
-  o.setValueAtTime(1,T);o.setValueAtTime(0,T+(first?MAX:L+TAIL));
+  o.setValueAtTime(1,T);o.setValueAtTime(0,T+(first?MAX:period()+TAIL));
   if(!$('phones').checked)master.gain.setTargetAtTime(.5,now,.05);
   say(first?'מתכוננות... שלוש, שתיים, אחת!':'מחכות לתחילת הלופ, ואז לשיר. ההקלטה נעצרת לבד.');
 }
@@ -212,7 +226,7 @@ function join(){
     if(rec.n<sr*.5){say('זה היה קצר מדי. נסי שוב, לפחות חצי שנייה.');return}
     L=rec.n/sr;epoch=rec.T;playing=true;
   }
-  rec.track=tracks[i]={raw,sr,first:rec.first,auto:rec.auto,vol:1,muted:false};
+  rec.track=tracks[i]={raw,sr,first:rec.first,auto:rec.auto,base:rec.base,mult:1,vol:1,muted:false};
   trash=null;
   voice(i,ctx.currentTime+.02);
   let peak=0;for(const v of raw)peak=Math.max(peak,Math.abs(v));
@@ -238,6 +252,7 @@ $('slots').innerHTML=COLORS.map((c,i)=>`<div class="slot" style="--c:${c}">
 <text class="num" x="100" y="122"></text></svg></button>
 <span class="state"></span>
 <div class="tools"><input type="range" id="vol${i}" min="0" max="1.4" step=".05" value="1" aria-label="עוצמה של קול ${i+1}">
+<button class="mult" id="mult${i}"></button>
 <button class="del" id="del${i}" aria-label="מחיקת קול ${i+1}"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></button></div></div>`).join('');
 const ui=[...document.querySelectorAll('.slot')].map(el=>({el,face:el.querySelector('.face'),prog:el.querySelector('.prog'),mouth:el.querySelector('.mouth'),look:el.querySelector('.look'),num:el.querySelector('.num'),state:el.querySelector('.state')}));
 const text=(n,t)=>{if(n.textContent!==t)n.textContent=t};
@@ -254,22 +269,25 @@ function draw(){
     text(u.num,wait?String(Math.max(1,Math.ceil((rec.T-now)/(playing&&rec.T-now>3*BEAT?1:BEAT)))):'');
     u.look.style.display=wait?'none':'';
     let p=0,lv=0;
-    if(live){p=(now-rec.T)/(rec.first?MAX:L);lv=rec.lvl*5}
-    else if(t&&playing&&now>=epoch)p=((now-epoch)%L)/L;
+    if(live){p=(now-rec.T)/(rec.first?MAX:period());lv=rec.lvl*5}
+    else if(t&&playing&&now>=epoch)p=((now-epoch)/period()*(t.mult||1))%1;
     if(voices[i]){const v=voices[i];v.an.getFloatTimeDomainData(v.data);let e=0;for(const x of v.data)e+=x*x;lv=Math.sqrt(e/512)*4}
+    const m=t?.mult||1;text($('mult'+i),m===2?'מהיר פי 2':m===.5?'איטי פי 2':'קצב רגיל');
     u.prog.setAttribute('stroke-dasharray',`${Math.min(1,p)*100} 100`);
     u.prog.style.opacity=p>0?1:0;
     u.mouth.setAttribute('ry',4+Math.min(1,lv)*22);
   });
-  const any=tracks.some(Boolean);
+  const any=tracks.some(Boolean),pct=Math.round(speed*100);
+  text($('speedOut'),pct+'%');if(+$('speed').value!==pct)$('speed').value=pct;
+  $('speed').disabled=!any||!!rec;$('normal').disabled=!any||!!rec||pct===100;
   text($('play'),playing||rec&&!rec.joined?'עצרי':'נגני');
   $('play').disabled=!any&&!rec;$('clear').disabled=!any||!!rec;$('undo').hidden=!trash;$('phones').disabled=!!rec||busy;
   requestAnimationFrame(draw);
 }
 function remove(idx){
-  trash={tracks:[...tracks],L};
+  trash={tracks:[...tracks],L,speed};
   for(const i of idx){silence(i);tracks[i]=null}
-  if(!tracks.some(Boolean)){L=0;playing=false;say(HELLO)}
+  if(!tracks.some(Boolean)){L=0;speed=1;playing=false;say(HELLO)}
   save();
 }
 function syncVol(){tracks.forEach((t,i)=>{$('vol'+i).value=t?.vol??1})}
@@ -290,6 +308,13 @@ ui.forEach((u,i)=>{
   $('vol'+i).onchange=save;
   $('del'+i).onclick=()=>{if(!rec||rec.joined)remove([i])};
 });
+ui.forEach((u,i)=>$('mult'+i).onclick=()=>{
+  const t=tracks[i];if(!t)return;
+  t.mult={1:2,2:.5,.5:1}[t.mult||1];if(playing)voice(i,Math.max(epoch,ctx.currentTime+.02));save();
+});
+$('speed').oninput=e=>{if(L&&!rec)setSpeed(e.target.value/100)};
+$('speed').onchange=save;
+$('normal').onclick=()=>{if(!rec){setSpeed(1);save()}};
 $('play').onclick=async()=>{
   if(playing||rec&&!rec.joined)return stopAll();
   if(!L)return;
@@ -298,7 +323,7 @@ $('play').onclick=async()=>{
 $('clear').onclick=()=>remove([0,1,2,3]);
 $('undo').onclick=()=>{
   if(rec)return;
-  const was=playing;stopAll();({tracks,L}=trash);trash=null;syncVol();save();
+  const was=playing;stopAll();({tracks,L,speed}=trash);trash=null;syncVol();save();
   say('הכול חזר.');if(was)playAt(ctx.currentTime+.08);
 };
 $('phones').checked=load('phones',false);
@@ -311,7 +336,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden&&ctx&&!busy
 say(HELLO);draw();
 (async()=>{try{
   const r=(await db).transaction('s').objectStore('s').get('song');
-  r.onsuccess=()=>{if(r.result?.L&&!L&&!rec&&!busy){({tracks,L}=r.result);syncVol();say('השיר מהפעם הקודמת עדיין כאן. הקישי על נגני.')}};
+  r.onsuccess=()=>{if(r.result?.L&&!L&&!rec&&!busy){({tracks,L,speed=1}=r.result);syncVol();say('השיר מהפעם הקודמת עדיין כאן. הקישי על נגני.')}};
 }catch{}})();
 }
 </script>

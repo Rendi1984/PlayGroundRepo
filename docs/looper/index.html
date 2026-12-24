@@ -6,7 +6,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="לופר">
 <title>לופר ארבעה קולות</title>
-<meta name="claude:search" content="A simple four-voice vocal looper in Hebrew for kids. Tap a singing cartoon face to record a voice, tap again to close the loop, then layer up to three more voices in time over it. Bright yellow stage with four colourful characters whose mouths move with the sound. Also known as a loop station, loop pedal or multitrack voice recorder.">
+<meta name="claude:search" content="A simple four-voice vocal looper in Hebrew for kids. Tap a singing cartoon face to record a voice, tap again to close the loop, then layer up to three more voices in time over it. Has a metronome, reverb, noise filter, speed controls and saving to an audio file. Bright yellow stage with four colourful characters whose mouths move with the sound. Also known as a loop station, loop pedal or multitrack voice recorder.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@500;800&display=swap">
 <style>
 :root{color-scheme:light;--bg:#ffd23f;--ink:#2b1a4a;--stage:#2b1a4a;--on:#fff;--line:#2b1a4a33}
@@ -35,7 +35,9 @@ button,summary{font:inherit;touch-action:manipulation}
 :focus-visible{outline:4px solid var(--ink);outline-offset:4px}
 input[type=range]{flex:1;width:100%;height:44px;accent-color:var(--ink);margin:0}
 .tools{flex-wrap:wrap}.tools input{flex:1 0 100%}.mult{flex:1;height:44px;border:0;border-radius:22px;background:var(--line);color:inherit;font-weight:800;font-size:15px;cursor:pointer;padding:0 6px}
-.speed{display:flex;align-items:center;flex-wrap:wrap;gap:4px 16px;margin-bottom:12px}.speed label{font-weight:800}.speed input{flex:1 1 180px}.speed button{min-height:44px;padding:0 18px;border:0;border-radius:22px;background:var(--line);color:inherit;cursor:pointer}
+.row{display:flex;align-items:center;flex-wrap:wrap;gap:4px 16px;margin-bottom:12px}.row label{font-weight:800}.row input{flex:1 1 180px}.row button{min-height:44px;padding:0 18px;border:0;border-radius:22px;background:var(--line);color:inherit;cursor:pointer}
+#ready{display:flex;gap:12px}#ready button,#make{background:var(--stage);color:var(--on);font-weight:800}
+.tempo{margin-bottom:24px}#bpmOut{font-weight:800;min-width:2em}#dots{display:flex;gap:8px}#dots i{width:18px;height:18px;border-radius:50%;background:var(--line)}#dots .on{background:var(--ink)}#dots .on:first-child{background:#e0202e}
 .del{flex:none;height:44px;padding:0 10px;border:2px solid var(--line);border-radius:22px;background:none;color:inherit;font-weight:800;font-size:15px;cursor:pointer}
 .bar{display:flex;flex-wrap:wrap;gap:12px;margin:28px 0 16px}
 .bar button{min-height:60px;padding:0 28px;border-radius:30px;border:3px solid var(--stage);background:none;color:var(--ink);font-weight:800;font-size:18px;cursor:pointer}
@@ -53,13 +55,17 @@ details p{margin:0;max-width:60ch}details label{display:block;max-width:420px}
 <main>
 <h1>לופר ארבעה קולות</h1>
 <p id="msg" role="status"></p>
+<div class="row tempo"><label class="check"><input type="checkbox" id="metro">מטרונום</label><input dir="ltr" type="range" id="bpm" min="60" max="160" step="2" aria-label="פעימות בדקה"><output id="bpmOut"></output><span id="dots" dir="ltr" aria-hidden="true"><i></i><i></i><i></i><i></i></span></div>
 <div id="slots"></div>
 <div class="bar">
 <button id="play" disabled>נגני</button>
 <button id="undo" hidden>החזירי מה שנמחק</button>
 <button id="clear" disabled>להתחיל מחדש</button>
 </div>
-<div class="speed"><label for="speed">מהירות השיר: <output id="speedOut"></output></label><input dir="ltr" type="range" id="speed" min="50" max="150" step="5" value="100"><button id="normal">רגילה</button></div>
+<div class="row"><button id="make">להכין שיר לשיתוף</button><span id="ready" hidden><button id="share">שיתוף</button><button id="keep">שמירה כקובץ</button></span></div>
+<div class="row"><label for="echo">הד: <output id="echoOut"></output></label><input dir="ltr" type="range" id="echo" min="0" max="100" step="5"></div>
+<div class="row"><label for="speed">מהירות השיר: <output id="speedOut"></output></label><input dir="ltr" type="range" id="speed" min="50" max="150" step="5" value="100"><button id="normal">רגילה</button></div>
+<label class="check"><input type="checkbox" id="clean">מסנן רעשים</label>
 <label class="check"><input type="checkbox" id="phones">אני עם אוזניות (נשמע הרבה יותר טוב)</label>
 <details><summary>הקולות לא מסונכרנים?</summary>
 <p>אם הקולות שנוספו נשמעים באיחור, הזיזי ימינה כדי להוסיף הקדמה. השינוי נשמע מיד.</p>
@@ -76,18 +82,19 @@ const store=(k,v)=>{try{localStorage.setItem('looper-'+k,JSON.stringify(v))}catc
 
 // A track is {raw, sr, first, auto, vol, muted}. raw starts at the loop start on
 // the audio clock and runs past its end, so the sync correction can be changed later.
-let tracks=Array(N).fill(null), L=0, speed=1;
+let tracks=Array(N).fill(null), L=0, speed=1, bars=0;   // bars: 0 when recorded without the metronome
 // L: loop length in seconds at normal speed. A track remembers the song speed it was
 // recorded at (base) and its own multiple (mult), so everything stays on one grid.
 const period=()=>L/speed, rate=t=>speed/(t.base||1)*(t.mult||1);
-let ctx, master, bus, marker, stream, micNode, micTimer;
+let ctx, wet, master, bus, marker, stream, micNode, micTimer;
 let playing=false, epoch=0, rec=null, busy=false, trash=null;
 let voices=Array(N).fill(null), tune=load('tune',0);
+let metro=load('metro',true), bpm=load('bpm',90), echo=load('echo',20), clean=load('clean',true), lastBeat=-1, pending=[];
 
 /* ---------- saving on this device ---------- */
 const db=new Promise((ok,no)=>{try{const r=indexedDB.open('looper',1);r.onupgradeneeded=()=>r.result.createObjectStore('s');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)}catch(e){no(e)}});
 db.catch(()=>{});
-async function save(){try{(await db).transaction('s','readwrite').objectStore('s').put({tracks,L,speed},'song')}catch{}}
+async function save(){dropFile();try{(await db).transaction('s','readwrite').objectStore('s').put({tracks,L,speed,bars},'song')}catch{}}
 
 /* ---------- audio ---------- */
 const CAPTURE=`registerProcessor('cap',class extends AudioWorkletProcessor{
@@ -99,15 +106,25 @@ async function boot(){
   if(!stream)session('playback');
   if(!ctx){
     ctx=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
-    master=ctx.createGain();
-    const comp=ctx.createDynamicsCompressor();
-    master.connect(comp).connect(ctx.destination);
+    ({input:master,wet}=effects(ctx));
     // The marker travels beside the mic signal and is 1 only while recording,
     // so recordings line up with the audio clock to the sample.
     marker=ctx.createConstantSource();marker.offset.value=0;marker.start();
     bus=ctx.createChannelMerger(2);marker.connect(bus,0,1);
   }
   if(ctx.state!=='running')await ctx.resume();
+}
+// voices -> input -> compressor -> out, with a reverb beside it. Also used for export.
+function effects(c){
+  const input=c.createGain(),comp=c.createDynamicsCompressor(),conv=c.createConvolver(),wet=c.createGain();
+  const n=Math.round(c.sampleRate*2),ir=c.createBuffer(2,n,c.sampleRate);
+  for(let ch=0;ch<2;ch++){
+    const d=ir.getChannelData(ch);let y=0;
+    for(let i=0;i<n;i++){const x=i/n;y+=((Math.random()*2-1)-y)*(.6-.5*x);d[i]=y*Math.pow(1-x,3)*Math.min(1,i/(c.sampleRate*.012))}
+  }
+  conv.buffer=ir;wet.gain.value=echo/100;
+  input.connect(comp);input.connect(conv).connect(wet).connect(comp);comp.connect(c.destination);
+  return{input,wet};
 }
 async function capture(){
   if(bus.ready)return;
@@ -146,11 +163,39 @@ function click(t,f){
   const o=ctx.createOscillator(),g=ctx.createGain();o.frequency.value=f;
   g.gain.setValueAtTime(.25,t);g.gain.exponentialRampToValueAtTime(.001,t+.12);
   o.connect(g).connect(ctx.destination);o.start(t);o.stop(t+.13);
+  pending=pending.filter(p=>p.t>ctx.currentTime);pending.push({o,t});
 }
+// Cuts rumble below the voice, then turns down the gaps between phrases.
+function denoise(d,sr){
+  const w=2*Math.PI*90/sr,al=Math.sin(w)/1.414,c=Math.cos(w),a0=1+al;
+  const b0=(1+c)/2/a0,b1=-(1+c)/a0,a1=-2*c/a0,a2=(1-al)/a0;
+  let x1=0,x2=0,y1=0,y2=0;
+  for(let i=0;i<d.length;i++){const x=d[i],y=b0*x+b1*x1+b0*x2-a1*y1-a2*y2;x2=x1;x1=x;y2=y1;y1=y;d[i]=y}
+  const B=Math.round(sr*.01),m=Math.ceil(d.length/B),e=new Float32Array(m);
+  for(let k=0;k<m;k++){let q=0;const z=Math.min(d.length,(k+1)*B);for(let i=k*B;i<z;i++)q+=d[i]*d[i];e[k]=Math.sqrt(q/(z-k*B))}
+  const o=e.slice().sort(),loud=o[Math.floor(m*.95)],th=Math.min(loud*.12,Math.max(o[Math.floor(m*.1)]*2.5,loud*.02));
+  const g=new Float32Array(m+1);let hold=0,v=0;
+  for(let k=0;k<m;k++){
+    if(e[k]>th||e[k+1]>th||e[k+2]>th)hold=15;
+    const to=hold-->0?1:.06;v=to>v?Math.min(to,v+.5):to+(v-to)*.85;g[k]=v;
+  }
+  g[m]=g[m-1];
+  for(let i=0;i<d.length;i++){const k=i/B|0,x=i/B-k;d[i]*=g[k]+(g[k+1]-g[k])*x}
+}
+const cache=new WeakMap();
 function buffer(t){
-  const n=Math.round(L/(t.base||1)*t.sr),b=ctx.createBuffer(1,n,t.sr),d=b.getChannelData(0);
+  const key=[L,tune,clean,t.raw.length].join(),hit=cache.get(t);
+  if(hit?.key===key)return hit.b;
+  const b=render(t);cache.set(t,{key,b});return b;
+}
+// Prepare buffers first; the returned start time allows for how long that took.
+function ready(list){const a=performance.now();list.forEach(t=>t&&buffer(t));return ctx.currentTime+.03+(performance.now()-a)/1000}
+function refresh(all){if(!playing)return;const w=Math.max(epoch,ready(tracks));tracks.forEach((t,i)=>t&&(all||!t.first)&&voice(i,w))}
+function render(t){
+  const n=Math.round(L/(t.base||1)*t.sr),b=new AudioBuffer({length:n,numberOfChannels:1,sampleRate:t.sr}),d=b.getChannelData(0);
   const s=t.first?0:Math.round(Math.min(TAIL,Math.max(0,t.auto+tune/1000))*t.sr);
   d.set(t.raw.subarray(s,s+n));
+  if(clean)denoise(d,t.sr);
   let peak=0;for(const v of d)peak=Math.max(peak,Math.abs(v));
   const gain=peak>.01?Math.min(8,.7/peak):1,f=Math.min(n>>1,Math.round(t.sr*.006));
   for(let i=0;i<n;i++)d[i]*=gain*Math.min(1,i/f,(n-1-i)/f);
@@ -178,8 +223,48 @@ function setSpeed(v){
     voices.forEach((x,i)=>x&&x.src.playbackRate.setValueAtTime(rate(tracks[i]),at-1e-6));
   }else speed=v;
 }
-function playAt(when){epoch=when;playing=true;tracks.forEach((t,i)=>t&&voice(i,when))}
+function playAt(when){lastBeat=-1;epoch=when;playing=true;tracks.forEach((t,i)=>t&&voice(i,when))}
 function stopAll(){if(rec&&!rec.joined)cancel();playing=false;for(let i=0;i<N;i++)silence(i)}
+
+/* ---------- metronome ---------- */
+const songBeat=()=>period()/(bars*4);
+function grid(){
+  if(rec?.first&&!rec.joined)return rec.bars?{e:rec.T,d:rec.beat}:null;
+  return playing&&bars?{e:epoch,d:songBeat()}:null;
+}
+setInterval(()=>{
+  const g=metro&&ctx&&grid();if(!g)return;
+  const now=ctx.currentTime;
+  let n=Math.max(lastBeat+1,Math.ceil((now-g.e)/g.d));
+  for(let t;(t=g.e+n*g.d)<now+.15;n++){
+    lastBeat=n;
+    // Without headphones a click would end up in the recording: show it, do not play it.
+    if(rec&&!rec.joined&&t>rec.T-.05&&!$('phones').checked)continue;
+    click(Math.max(t,now),n%4?660:990);
+  }
+},40);
+
+/* ---------- save and share ---------- */
+let file=null;
+function dropFile(){file=null;$('ready').hidden=true}
+async function exportSong(){
+  const P=period(),K=Math.max(2,Math.ceil(20/P/2)*2),sr=44100,end=K*P;
+  const off=new OfflineAudioContext(2,Math.ceil((end+2)*sr),sr),{input}=effects(off);
+  for(const t of tracks){
+    if(!t||t.muted)continue;
+    const src=off.createBufferSource(),g=off.createGain();
+    src.buffer=buffer(t);src.loop=true;src.playbackRate.value=rate(t);g.gain.value=t.vol;
+    src.connect(g).connect(input);src.start(0);src.stop(end);
+  }
+  const out=await off.startRendering(),a=out.getChannelData(0),b=out.getChannelData(1),n=out.length;
+  const v=new DataView(new ArrayBuffer(44+n*4)),w=(o,x)=>[...x].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));
+  w(0,'RIFF');v.setUint32(4,36+n*4,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,2,true);
+  v.setUint32(24,sr,true);v.setUint32(28,sr*4,true);v.setUint16(32,4,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,n*4,true);
+  const p=x=>Math.max(-1,Math.min(1,x))*32767;
+  for(let i=0;i<n;i++){v.setInt16(44+i*4,p(a[i]),true);v.setInt16(46+i*4,p(b[i]),true)}
+  const d=new Date(),z=x=>String(x).padStart(2,'0');
+  return new File([v.buffer],`looper-${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())}.wav`,{type:'audio/wav'});
+}
 
 /* ---------- recording ---------- */
 async function record(i){
@@ -188,16 +273,19 @@ async function record(i){
   try{await boot();say('צריך לאשר גישה למיקרופון.');await openMic();await capture();if(ctx.state!=='running')await ctx.resume()}
   catch(e){closeMic();say(e.name==='NotFoundError'?'לא נמצא מיקרופון במכשיר הזה.':e.name==='NotAllowedError'?'אין גישה למיקרופון. אם אישרת עכשיו, הקישי שוב. באפליקציה של Claude זה לא עובד: צריך לפתוח את הקישור ב-Safari.':'המיקרופון לא נפתח. סגרי אפליקציות אחרות שמשתמשות בו ונסי שוב.');return}
   finally{busy=false}
-  const now=ctx.currentTime,first=!L;let T;
+  const now=ready(tracks),first=!L,timed=first?metro:bars>0;
+  const beat=!timed?BEAT:first?60/bpm:songBeat(),count=timed?4:3;
+  const maxBars=first&&metro?Math.floor(MAX/(beat*4)):0,len=first?(maxBars?maxBars*4*beat:MAX):period();
+  let T;
   if(playing)T=epoch+Math.ceil((now+1-epoch)/period())*period();
-  else{T=now+.1+3*BEAT;for(let k=0;k<3;k++)click(now+.1+k*BEAT,k?660:880);if(!first)playAt(T)}
+  else{T=now+.1+count*beat;for(let k=0;k<count;k++)click(now+.1+k*beat,k?660:990);lastBeat=-1;if(!first)playAt(T)}
   const s=stream.getAudioTracks()[0].getSettings();
   const auto=(ctx.outputLatency||ctx.baseLatency||.01)+(s.latency||.01);
-  rec={i,T,first,auto,parts:[],n:0,lvl:0,base:speed,need:first?0:Math.round(period()*ctx.sampleRate)};
+  rec={i,T,first,auto,parts:[],n:0,lvl:0,base:speed,beat,bars:maxBars,step:playing&&!timed&&T-now>3*BEAT+.2?1:beat,need:first&&!maxBars?0:Math.round(len*ctx.sampleRate)};
   const o=marker.offset;o.cancelScheduledValues(0);o.setValueAtTime(0,now);
-  o.setValueAtTime(1,T);o.setValueAtTime(0,T+(first?MAX:period()+TAIL));
+  o.setValueAtTime(1,T);o.setValueAtTime(0,T+len+(rec.need?TAIL:0));
   if(!$('phones').checked)master.gain.setTargetAtTime(.5,now,.05);
-  say(first?'מתכוננות... שלוש, שתיים, אחת!':'מחכות לתחילת הלופ, ואז לשיר. ההקלטה נעצרת לבד.');
+  say(first?(maxBars?'ארבע נקישות ומתחילות. בסיום הקישי, והלופ ייסגר בדיוק בסוף תיבה.':'מתכוננות... שלוש, שתיים, אחת!'):'מחכות לתחילת הלופ, ואז לשיר. ההקלטה נעצרת לבד.');
 }
 function onAudio(a,m){
   if(!rec||ctx.currentTime<rec.T-.05)return;
@@ -210,9 +298,9 @@ function onAudio(a,m){
   }
   const shift=Math.min(TAIL,Math.max(0,rec.auto+tune/1000))*ctx.sampleRate;
   const ended=to<m.length&&rec.n>0;
-  if(!rec.first&&!rec.joined&&(ended||rec.n>=rec.need+shift))join();
+  if(rec.need&&!rec.joined&&(ended||rec.n>=rec.need+shift))join();
   if(ended){
-    if(rec.first)join();
+    if(!rec.need)join();
     else if(tracks[rec.i]===rec.track)rec.track.raw=flat();
     rec=null;save();
   }
@@ -223,22 +311,32 @@ function join(){
   rec.joined=true;master.gain.setTargetAtTime(1,ctx.currentTime,.05);
   idleMic();
   if(rec.first){
-    if(rec.n<sr*.5){say('זה היה קצר מדי. נסי שוב, לפחות חצי שנייה.');return}
-    L=rec.n/sr;epoch=rec.T;playing=true;
+    if(!rec.need&&rec.n<sr*.5){say('זה היה קצר מדי. נסי שוב, לפחות חצי שנייה.');return}
+    bars=rec.bars;L=bars?bars*4*rec.beat:rec.n/sr;epoch=rec.T;playing=true;
   }
-  rec.track=tracks[i]={raw,sr,first:rec.first,auto:rec.auto,base:rec.base,mult:1,vol:1,muted:false};
+  rec.track=tracks[i]={raw,sr,first:!rec.need,auto:rec.auto,base:rec.base,mult:1,vol:1,muted:false};
   trash=null;
-  voice(i,ctx.currentTime+.02);
+  voice(i,ready([rec.track]));
   let peak=0;for(const v of raw)peak=Math.max(peak,Math.abs(v));
   say(peak<.01?'כמעט לא שמענו כלום. מחקי ונסי קרוב יותר למיקרופון.':tracks.every(Boolean)?'ארבעה קולות! הקשה על פרצוף משתיקה או מחזירה אותו.':'מעולה. עכשיו הקישי על פרצוף ריק כדי להוסיף קול.');
 }
 function cancel(){
   if(!rec||rec.joined)return;
-  rec=null;marker.offset.cancelScheduledValues(0);marker.offset.setValueAtTime(0,ctx.currentTime);
+  rec=null;pending.forEach(p=>{try{p.o.stop()}catch{}});pending=[];
+  marker.offset.cancelScheduledValues(0);marker.offset.setValueAtTime(0,ctx.currentTime);
   master.gain.setTargetAtTime(1,ctx.currentTime,.05);idleMic();
   say('ההקלטה בוטלה.');
 }
-function finishFirst(){const t=ctx.currentTime+.01;marker.offset.cancelScheduledValues(t);marker.offset.setValueAtTime(0,t)}
+function finishFirst(){
+  if(rec.closing)return;
+  if(rec.bars){   // close on the nearest bar line, before or after the tap
+    const bar=4*rec.beat,o=marker.offset,now=ctx.currentTime;
+    rec.closing=true;rec.bars=Math.min(rec.bars,Math.max(1,Math.round((now-rec.T)/bar)));
+    rec.need=Math.round(rec.bars*bar*ctx.sampleRate);
+    o.cancelScheduledValues(now);o.setValueAtTime(1,now);o.setValueAtTime(0,Math.max(now+.02,rec.T+rec.bars*bar+TAIL));
+    return;
+  }
+  const t=ctx.currentTime+.01;marker.offset.cancelScheduledValues(t);marker.offset.setValueAtTime(0,t)}
 
 /* ---------- screen ---------- */
 const say=t=>{$('msg').textContent=t};
@@ -263,13 +361,13 @@ function draw(){
     const t=tracks[i],mine=rec?.i===i&&!rec.joined,wait=mine&&now<rec.T,live=mine&&!wait;
     const cls='slot '+(t?'full ':mine?'':'empty ')+(live?'rec ':'')+(t?.muted?'muted':'');
     if(u.el.className!==cls)u.el.className=cls;
-    const label=wait?'עוד רגע...':live?(rec.first?'שרה! הקישי לסיום':'שרה!'):t?(t.muted?'ישן':playing?'מנגן':'מוכן'):'הקישי להקלטה';
+    const label=wait?'עוד רגע...':live?(rec.closing?'עד סוף התיבה...':rec.first?'שרה! הקישי לסיום':'שרה!'):t?(t.muted?'ישן':playing?'מנגן':'מוכן'):'הקישי להקלטה';
     text(u.state,label);
     const aria=`קול ${i+1}: ${label}`;if(u.face.getAttribute('aria-label')!==aria)u.face.setAttribute('aria-label',aria);
-    text(u.num,wait?String(Math.max(1,Math.ceil((rec.T-now)/(playing&&rec.T-now>3*BEAT?1:BEAT)))):'');
+    text(u.num,wait?String(Math.max(1,Math.ceil((rec.T-now)/rec.step))):'');
     u.look.style.display=wait?'none':'';
     let p=0,lv=0;
-    if(live){p=(now-rec.T)/(rec.first?MAX:period());lv=rec.lvl*5}
+    if(live){p=(now-rec.T)/(rec.need?rec.need/ctx.sampleRate:MAX);lv=rec.lvl*5}
     else if(t&&playing&&now>=epoch)p=((now-epoch)/period()*(t.mult||1))%1;
     if(voices[i]){const v=voices[i];v.an.getFloatTimeDomainData(v.data);let e=0;for(const x of v.data)e+=x*x;lv=Math.sqrt(e/512)*4}
     const m=t?.mult||1;text($('mult'+i),m===2?'מהיר פי 2':m===.5?'איטי פי 2':'קצב רגיל');
@@ -281,13 +379,19 @@ function draw(){
   text($('speedOut'),pct+'%');if(+$('speed').value!==pct)$('speed').value=pct;
   $('speed').disabled=!any||!!rec;$('normal').disabled=!any||!!rec||pct===100;
   text($('play'),playing||rec&&!rec.joined?'עצרי':'נגני');
+  const g=metro&&ctx&&grid(),beat=g?((Math.floor((now-g.e)/g.d)%4)+4)%4:-1;
+  dots.forEach((d,i)=>{const c=i===beat?'on':'';if(d.className!==c)d.className=c});
+  const free=!!L&&!bars,tempo=L&&bars?Math.round(60/songBeat()):bpm;
+  text($('bpmOut'),free?'בלי קצב קבוע':String(tempo));if(+$('bpm').value!==tempo)$('bpm').value=tempo;
+  $('bpm').disabled=!!L||!!rec||!metro;$('metro').disabled=free||!!rec;
+  $('make').disabled=!any||!!rec||making;
   $('play').disabled=!any&&!rec;$('clear').disabled=!any||!!rec;$('undo').hidden=!trash;$('phones').disabled=!!rec||busy;
   requestAnimationFrame(draw);
 }
 function remove(idx){
-  trash={tracks:[...tracks],L,speed};
+  trash={tracks:[...tracks],L,speed,bars};
   for(const i of idx){silence(i);tracks[i]=null}
-  if(!tracks.some(Boolean)){L=0;speed=1;playing=false;say(HELLO)}
+  if(!tracks.some(Boolean)){L=0;speed=1;bars=0;playing=false;say(HELLO)}
   save();
 }
 function syncVol(){tracks.forEach((t,i)=>{$('vol'+i).value=t?.vol??1})}
@@ -310,7 +414,7 @@ ui.forEach((u,i)=>{
 });
 ui.forEach((u,i)=>$('mult'+i).onclick=()=>{
   const t=tracks[i];if(!t)return;
-  t.mult={1:2,2:.5,.5:1}[t.mult||1];if(playing)voice(i,Math.max(epoch,ctx.currentTime+.02));save();
+  t.mult={1:2,2:.5,.5:1}[t.mult||1];if(playing)voice(i,Math.max(epoch,ready([t])));save();
 });
 $('speed').oninput=e=>{if(L&&!rec)setSpeed(e.target.value/100)};
 $('speed').onchange=save;
@@ -318,25 +422,53 @@ $('normal').onclick=()=>{if(!rec){setSpeed(1);save()}};
 $('play').onclick=async()=>{
   if(playing||rec&&!rec.joined)return stopAll();
   if(!L)return;
-  await boot();playAt(ctx.currentTime+.06);
+  await boot();playAt(ready(tracks)+.03);
 };
 $('clear').onclick=()=>remove([0,1,2,3]);
 $('undo').onclick=()=>{
   if(rec)return;
-  const was=playing;stopAll();({tracks,L,speed}=trash);trash=null;syncVol();save();
-  say('הכול חזר.');if(was)playAt(ctx.currentTime+.08);
+  const was=playing;stopAll();({tracks,L,speed,bars}=trash);trash=null;syncVol();save();
+  say('הכול חזר.');if(was)playAt(ready(tracks)+.05);
+};
+const dots=[...$('dots').children];
+let making=false;
+$('metro').checked=metro;$('metro').onchange=e=>{metro=e.target.checked;store('metro',metro)};
+$('bpm').value=bpm;$('bpm').oninput=e=>{bpm=+e.target.value};$('bpm').onchange=()=>store('bpm',bpm);
+const showEcho=()=>text($('echoOut'),echo?echo+'%':'כבוי');
+$('echo').value=echo;showEcho();
+$('echo').oninput=e=>{echo=+e.target.value;showEcho();wet?.gain.setTargetAtTime(echo/100,ctx.currentTime,.03)};
+$('echo').onchange=()=>{store('echo',echo);dropFile()};
+$('clean').checked=clean;$('clean').onchange=e=>{clean=e.target.checked;store('clean',clean);refresh(true);dropFile()};
+// claude.ai blocks saving audio files from a page, so offer this only elsewhere.
+if(window.claude?.use)$('make').parentNode.hidden=true;
+$('make').onclick=async()=>{
+  if(!tracks.some(t=>t&&!t.muted))return say('כל הקולות ישנים. צריך להעיר לפחות אחד כדי לשמור.');
+  making=true;dropFile();say('מכינה את השיר...');
+  const was=tracks;
+  try{
+    await new Promise(r=>setTimeout(r,50));
+    const made=await exportSong();
+    if(tracks!==was||rec)return;
+    file=made;$('share').hidden=!navigator.canShare?.({files:[file]});$('ready').hidden=false;
+    say('השיר מוכן! אפשר לשתף או לשמור אותו.');
+  }catch{say('לא הצלחנו להכין את הקובץ. נסי שוב.')}
+  finally{making=false}
+};
+$('share').onclick=async()=>{try{await navigator.share({files:[file]})}catch(e){if(e.name!=='AbortError')say('השיתוף לא נפתח. אפשר לשמור את הקובץ במקום.')}};
+$('keep').onclick=()=>{
+  const a=document.createElement('a'),u=URL.createObjectURL(file);a.href=u;a.download=file.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);
 };
 $('phones').checked=load('phones',false);
 $('phones').onchange=e=>{store('phones',e.target.checked);closeMic()};
 const showTune=()=>{$('tuneOut').textContent=(tune>0?'\u200e+':'\u200e')+tune+' אלפיות שנייה'};
 $('tune').value=tune;showTune();
 $('tune').oninput=e=>{tune=+e.target.value;showTune()};
-$('tune').onchange=()=>{store('tune',tune);if(playing)tracks.forEach((t,i)=>t&&!t.first&&voice(i,Math.max(epoch,ctx.currentTime+.02)))};
+$('tune').onchange=()=>{store('tune',tune);refresh();dropFile()};
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&ctx&&!busy){stopAll();closeMic()}});
 say(HELLO);draw();
 (async()=>{try{
   const r=(await db).transaction('s').objectStore('s').get('song');
-  r.onsuccess=()=>{if(r.result?.L&&!L&&!rec&&!busy){({tracks,L,speed=1}=r.result);syncVol();say('השיר מהפעם הקודמת עדיין כאן. הקישי על נגני.')}};
+  r.onsuccess=()=>{if(r.result?.L&&!L&&!rec&&!busy){({tracks,L,speed=1,bars=0}=r.result);syncVol();say('השיר מהפעם הקודמת עדיין כאן. הקישי על נגני.')}};
 }catch{}})();
 }
 </script>
